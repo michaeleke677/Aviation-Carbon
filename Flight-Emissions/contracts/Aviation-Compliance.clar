@@ -12,6 +12,8 @@
 (define-constant ERR-INSUFFICIENT-CREDITS (err u105))
 (define-constant ERR-EXPIRED-LISTING (err u106))
 (define-constant ERR-INVALID-COMPLIANCE-STATUS (err u107))
+(define-constant ERR-INVALID-STRING-LENGTH (err u108))
+(define-constant ERR-INVALID-NUMERIC-VALUE (err u109))
 
 ;; GLOBAL STATE VARIABLES
 
@@ -123,6 +125,56 @@
         credits-utilized-for-compliance: uint,
         current-compliance-status: (string-ascii 20)
     }
+)
+
+;; VALIDATION FUNCTIONS
+
+(define-private (validate-string-not-empty (input (string-ascii 50)))
+    (> (len input) u0)
+)
+
+(define-private (validate-short-string-not-empty (input (string-ascii 10)))
+    (> (len input) u0)
+)
+
+(define-private (validate-airport-code (input (string-ascii 4)))
+    (and (> (len input) u0) (<= (len input) u4))
+)
+
+(define-private (validate-iata-code (input (string-ascii 3)))
+    (is-eq (len input) u3)
+)
+
+(define-private (validate-positive-uint (value uint))
+    (> value u0)
+)
+
+(define-private (validate-percentage (value uint))
+    (<= value u100)
+)
+
+(define-private (validate-company-identifier (company-id uint))
+    (and (> company-id u0) (< company-id (var-get aviation-company-counter)))
+)
+
+(define-private (validate-flight-identifier (flight-id uint))
+    (and (> flight-id u0) (< flight-id (var-get aircraft-flight-counter)))
+)
+
+(define-private (validate-listing-identifier (listing-id uint))
+    (and (> listing-id u0) (< listing-id (var-get carbon-credit-listing-counter)))
+)
+
+(define-private (validate-period-identifier (period-id uint))
+    (and (> period-id u0) (< period-id (var-get regulatory-period-counter)))
+)
+
+(define-private (validate-principal-not-contract-admin (user-principal principal))
+    (not (is-eq user-principal CONTRACT-ADMINISTRATOR))
+)
+
+(define-private (validate-principal-exists (user-principal principal))
+    (not (is-eq user-principal 'SP000000000000000000002Q6VF78))
 )
 
 ;; PRIVATE UTILITY FUNCTIONS
@@ -241,7 +293,10 @@
 
 (define-public (register-new-aviation-company (company-name (string-ascii 50)) (international-air-transport-code (string-ascii 3)))
     (let ((company-identifier (var-get aviation-company-counter)))
+        (asserts! (validate-string-not-empty company-name) ERR-INVALID-STRING-LENGTH)
+        (asserts! (validate-iata-code international-air-transport-code) ERR-INVALID-STRING-LENGTH)
         (asserts! (is-none (map-get? aviation-company-registry {company-identifier: company-identifier})) ERR-DUPLICATE-ENTRY)
+        
         (map-set aviation-company-registry
             {company-identifier: company-identifier}
             {
@@ -261,7 +316,11 @@
 
 (define-public (authorize-company-operator (company-identifier uint) (new-operator principal))
     (let ((company-record (unwrap! (map-get? aviation-company-registry {company-identifier: company-identifier}) ERR-RECORD-NOT-FOUND)))
+        (asserts! (validate-company-identifier company-identifier) ERR-INVALID-INPUT-DATA)
+        (asserts! (validate-principal-exists new-operator) ERR-INVALID-INPUT-DATA)
+        (asserts! (validate-principal-not-contract-admin new-operator) ERR-INVALID-INPUT-DATA)
         (asserts! (is-eq (get primary-administrator company-record) tx-sender) ERR-UNAUTHORIZED-ACCESS)
+        
         (map-set company-authorized-operators
             {company-identifier: company-identifier, authorized-operator: new-operator}
             {permission-granted: true}
@@ -272,7 +331,10 @@
 
 (define-public (revoke-operator-authorization (company-identifier uint) (operator-to-remove principal))
     (let ((company-record (unwrap! (map-get? aviation-company-registry {company-identifier: company-identifier}) ERR-RECORD-NOT-FOUND)))
+        (asserts! (validate-company-identifier company-identifier) ERR-INVALID-INPUT-DATA)
+        (asserts! (validate-principal-exists operator-to-remove) ERR-INVALID-INPUT-DATA)
         (asserts! (is-eq (get primary-administrator company-record) tx-sender) ERR-UNAUTHORIZED-ACCESS)
+        
         (map-delete company-authorized-operators {company-identifier: company-identifier, authorized-operator: operator-to-remove})
         (ok true)
     )
@@ -280,7 +342,9 @@
 
 (define-public (deactivate-aviation-company (company-identifier uint))
     (let ((company-record (unwrap! (map-get? aviation-company-registry {company-identifier: company-identifier}) ERR-RECORD-NOT-FOUND)))
+        (asserts! (validate-company-identifier company-identifier) ERR-INVALID-INPUT-DATA)
         (asserts! (is-eq (get primary-administrator company-record) tx-sender) ERR-UNAUTHORIZED-ACCESS)
+        
         (map-set aviation-company-registry
             {company-identifier: company-identifier}
             (merge company-record {operational-status: false})
@@ -305,10 +369,14 @@
         (calculated-carbon-emissions (* fuel-consumption-liters u264))
         (company-record (unwrap! (map-get? aviation-company-registry {company-identifier: operating-company-id}) ERR-RECORD-NOT-FOUND))
     )
+        (asserts! (validate-company-identifier operating-company-id) ERR-INVALID-INPUT-DATA)
+        (asserts! (validate-short-string-not-empty flight-designation) ERR-INVALID-STRING-LENGTH)
+        (asserts! (validate-airport-code departure-airport-code) ERR-INVALID-STRING-LENGTH)
+        (asserts! (validate-airport-code arrival-airport-code) ERR-INVALID-STRING-LENGTH)
+        (asserts! (validate-positive-uint total-flight-distance) ERR-INVALID-NUMERIC-VALUE)
+        (asserts! (validate-positive-uint fuel-consumption-liters) ERR-INVALID-NUMERIC-VALUE)
+        (asserts! (validate-positive-uint passenger-count) ERR-INVALID-NUMERIC-VALUE)
         (asserts! (verify-company-operator-authorization operating-company-id tx-sender) ERR-UNAUTHORIZED-ACCESS)
-        (asserts! (> total-flight-distance u0) ERR-INVALID-INPUT-DATA)
-        (asserts! (> fuel-consumption-liters u0) ERR-INVALID-INPUT-DATA)
-        (asserts! (> passenger-count u0) ERR-INVALID-INPUT-DATA)
         
         (map-set flight-operations-database
             {flight-record-identifier: flight-record-identifier}
@@ -342,7 +410,9 @@
 
 (define-public (verify-flight-operation (flight-record-identifier uint))
     (let ((flight-record (unwrap! (map-get? flight-operations-database {flight-record-identifier: flight-record-identifier}) ERR-RECORD-NOT-FOUND)))
+        (asserts! (validate-flight-identifier flight-record-identifier) ERR-INVALID-INPUT-DATA)
         (asserts! (is-eq tx-sender CONTRACT-ADMINISTRATOR) ERR-UNAUTHORIZED-ACCESS)
+        
         (map-set flight-operations-database
             {flight-record-identifier: flight-record-identifier}
             (merge flight-record {verification-status: true})
@@ -361,9 +431,13 @@
     (baseline-emission-amount uint)
 )
     (begin
-        (asserts! (verify-company-operator-authorization company-identifier tx-sender) ERR-UNAUTHORIZED-ACCESS)
-        (asserts! (<= target-emission-reduction-percentage u100) ERR-INVALID-INPUT-DATA)
+        (asserts! (validate-company-identifier company-identifier) ERR-INVALID-INPUT-DATA)
+        (asserts! (validate-percentage target-emission-reduction-percentage) ERR-INVALID-NUMERIC-VALUE)
+        (asserts! (validate-positive-uint target-achievement-year) ERR-INVALID-NUMERIC-VALUE)
+        (asserts! (validate-positive-uint baseline-measurement-year) ERR-INVALID-NUMERIC-VALUE)
+        (asserts! (validate-positive-uint baseline-emission-amount) ERR-INVALID-NUMERIC-VALUE)
         (asserts! (> target-achievement-year baseline-measurement-year) ERR-INVALID-INPUT-DATA)
+        (asserts! (verify-company-operator-authorization company-identifier tx-sender) ERR-UNAUTHORIZED-ACCESS)
         
         (map-set environmental-sustainability-targets
             {company-identifier: company-identifier}
@@ -385,8 +459,11 @@
     (verification-document-hash (buff 32))
 )
     (begin
+        (asserts! (validate-company-identifier company-identifier) ERR-INVALID-INPUT-DATA)
+        (asserts! (validate-positive-uint reporting-year) ERR-INVALID-NUMERIC-VALUE)
+        (asserts! (validate-positive-uint offset-quantity-kg) ERR-INVALID-NUMERIC-VALUE)
+        (asserts! (> (len verification-document-hash) u0) ERR-INVALID-INPUT-DATA)
         (asserts! (verify-company-operator-authorization company-identifier tx-sender) ERR-UNAUTHORIZED-ACCESS)
-        (asserts! (> offset-quantity-kg u0) ERR-INVALID-INPUT-DATA)
         
         (map-set verified-carbon-offset-records
             {company-identifier: company-identifier, reporting-year: reporting-year}
@@ -402,7 +479,10 @@
 
 (define-public (approve-carbon-offset-verification (company-identifier uint) (reporting-year uint))
     (let ((offset-record (unwrap! (map-get? verified-carbon-offset-records {company-identifier: company-identifier, reporting-year: reporting-year}) ERR-RECORD-NOT-FOUND)))
+        (asserts! (validate-company-identifier company-identifier) ERR-INVALID-INPUT-DATA)
+        (asserts! (validate-positive-uint reporting-year) ERR-INVALID-NUMERIC-VALUE)
         (asserts! (is-eq tx-sender CONTRACT-ADMINISTRATOR) ERR-UNAUTHORIZED-ACCESS)
+        
         (map-set verified-carbon-offset-records
             {company-identifier: company-identifier, reporting-year: reporting-year}
             (merge offset-record {verification-approval-status: true})
@@ -424,9 +504,13 @@
         (marketplace-listing-identifier (var-get carbon-credit-listing-counter))
         (current-credit-balance (get-company-carbon-credit-balance company-identifier))
     )
+        (asserts! (validate-company-identifier company-identifier) ERR-INVALID-INPUT-DATA)
+        (asserts! (validate-positive-uint available-credit-quantity) ERR-INVALID-NUMERIC-VALUE)
+        (asserts! (validate-positive-uint price-per-credit-unit) ERR-INVALID-NUMERIC-VALUE)
+        (asserts! (validate-positive-uint listing-duration-blocks) ERR-INVALID-NUMERIC-VALUE)
+        (asserts! (> (len verification-certificate-hash) u0) ERR-INVALID-INPUT-DATA)
         (asserts! (verify-company-operator-authorization company-identifier tx-sender) ERR-UNAUTHORIZED-ACCESS)
         (asserts! (>= current-credit-balance available-credit-quantity) ERR-INSUFFICIENT-CREDITS)
-        (asserts! (> price-per-credit-unit u0) ERR-INVALID-INPUT-DATA)
         
         (map-set carbon-credit-marketplace-listings
             {marketplace-listing-identifier: marketplace-listing-identifier}
@@ -457,6 +541,9 @@
         (total-purchase-cost (* credits-to-purchase (get price-per-credit-unit marketplace-listing)))
         (purchaser-current-balance (get-company-carbon-credit-balance purchasing-company-id))
     )
+        (asserts! (validate-listing-identifier marketplace-listing-identifier) ERR-INVALID-INPUT-DATA)
+        (asserts! (validate-positive-uint credits-to-purchase) ERR-INVALID-NUMERIC-VALUE)
+        (asserts! (validate-company-identifier purchasing-company-id) ERR-INVALID-INPUT-DATA)
         (asserts! (verify-company-operator-authorization purchasing-company-id tx-sender) ERR-UNAUTHORIZED-ACCESS)
         (asserts! (get listing-active-status marketplace-listing) ERR-INVALID-INPUT-DATA)
         (asserts! (< block-height (get listing-expiration-block marketplace-listing)) ERR-EXPIRED-LISTING)
@@ -489,6 +576,9 @@
     (penalty-rate-per-excess-kg uint)
 )
     (let ((period-identifier (var-get regulatory-period-counter)))
+        (asserts! (validate-positive-uint period-duration-blocks) ERR-INVALID-NUMERIC-VALUE)
+        (asserts! (validate-positive-uint maximum-emissions-per-flight) ERR-INVALID-NUMERIC-VALUE)
+        (asserts! (validate-positive-uint penalty-rate-per-excess-kg) ERR-INVALID-NUMERIC-VALUE)
         (asserts! (is-eq tx-sender CONTRACT-ADMINISTRATOR) ERR-UNAUTHORIZED-ACCESS)
         
         (map-set regulatory-compliance-periods
@@ -518,6 +608,9 @@
         (calculated-penalty-amount (* excess-emission-amount (get penalty-rate-per-excess-kg compliance-period)))
         (current-compliance-status (if (is-eq excess-emission-amount u0) "compliant" "non-compliant"))
     )
+        (asserts! (validate-company-identifier company-identifier) ERR-INVALID-INPUT-DATA)
+        (asserts! (validate-period-identifier period-identifier) ERR-INVALID-INPUT-DATA)
+        
         (map-set company-compliance-status-records
             {company-identifier: company-identifier, period-identifier: period-identifier}
             {
@@ -544,6 +637,8 @@
         (compliance-period (unwrap! (map-get? regulatory-compliance-periods {period-identifier: period-identifier}) ERR-RECORD-NOT-FOUND))
         (calculated-penalty-amount (* (get excess-emission-amount compliance-record) (get penalty-rate-per-excess-kg compliance-period)))
     )
+        (asserts! (validate-company-identifier company-identifier) ERR-INVALID-INPUT-DATA)
+        (asserts! (validate-period-identifier period-identifier) ERR-INVALID-INPUT-DATA)
         (asserts! (verify-company-operator-authorization company-identifier tx-sender) ERR-UNAUTHORIZED-ACCESS)
         (asserts! (> (get excess-emission-amount compliance-record) u0) ERR-INVALID-COMPLIANCE-STATUS)
         
@@ -567,6 +662,9 @@
         (current-credit-balance (get-company-carbon-credit-balance company-identifier))
         (remaining-excess-emissions (- (get excess-emission-amount compliance-record) credits-to-utilize))
     )
+        (asserts! (validate-company-identifier company-identifier) ERR-INVALID-INPUT-DATA)
+        (asserts! (validate-period-identifier period-identifier) ERR-INVALID-INPUT-DATA)
+        (asserts! (validate-positive-uint credits-to-utilize) ERR-INVALID-NUMERIC-VALUE)
         (asserts! (verify-company-operator-authorization company-identifier tx-sender) ERR-UNAUTHORIZED-ACCESS)
         (asserts! (>= current-credit-balance credits-to-utilize) ERR-INSUFFICIENT-CREDITS)
         (asserts! (<= credits-to-utilize (get excess-emission-amount compliance-record)) ERR-INVALID-INPUT-DATA)
@@ -593,6 +691,7 @@
 
 (define-public (update-carbon-emission-pricing (new-price-per-kilogram uint))
     (begin
+        (asserts! (validate-positive-uint new-price-per-kilogram) ERR-INVALID-NUMERIC-VALUE)
         (asserts! (is-eq tx-sender CONTRACT-ADMINISTRATOR) ERR-UNAUTHORIZED-ACCESS)
         (var-set carbon-emission-price-per-kilogram new-price-per-kilogram)
         (ok true)
